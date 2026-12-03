@@ -64,6 +64,8 @@
 #include <string>
 #include <vector>
 
+#include "mobile.h"
+
 
 extern "C" {
 
@@ -118,6 +120,11 @@ enum {
 	PC_COLORS = 18,
 	PC_MENU = 19,
 	PC_IME = 20,
+	// air/OS Mobile: x 1 when the window shows its touch layout, 0 for the
+	// desktop's; y the kit's touch target size (logical pixels).
+	PC_MOBILE_VIEW = 21,
+	// A native action sheet's answer: id the sheet, x the item's index or -1.
+	PC_SHEET_ANSWER = 22,
 };
 
 // What a PC_IME event's id says.
@@ -729,7 +736,9 @@ public:
 		fMenuBar(NULL),
 		fTracking(false),
 		fPendingMenu(false),
-		fPendingRebuild(false)
+		fPendingRebuild(false),
+		fMobile(false),
+		fTextFocus(false)
 	{
 		// The menus come from the interface (pc_host_menu_set); the bar is
 		// here from the start, so the window opens at its final size.
@@ -817,9 +826,56 @@ public:
 		Push(MakeEvent(PC_COLORS));
 	}
 
+	// air/OS Mobile (native/mobile.h): the touch layout or the desktop's.
+	// The interface draws its own bars there, so the menu bar hides. Repeats
+	// are harmless; the interface is told every time.
+	void SetMobileView(bool mobile)
+	{
+		if (mobile != fMobile) {
+			fMobile = mobile;
+			if (mobile)
+				fLimits.Lift(this);
+			else
+				fLimits.Restore(this);
+			ShowMenuBar(!mobile && !sFullscreen);
+			craft_mobile::SetKeyboardWanted(fView, !mobile || fTextFocus);
+		}
+		PcEvent event = MakeEvent(PC_MOBILE_VIEW);
+		event.x = mobile ? 1 : 0;
+		event.y = BMobileKit::TargetSize();
+		Push(event);
+	}
+
+	bool IsMobile() const { return fMobile; }
+
 	virtual void MessageReceived(BMessage* message)
 	{
 		switch (message->what) {
+			case BMobileKit::B_MOBILE_VIEW_CHANGED:
+				SetMobileView(message->GetBool("mobile", false));
+				break;
+			case BMobileKit::B_MOBILE_WINDOW_QUERY:
+			{
+				BMessage reply(B_REPLY);
+				reply.AddBool("primary", true);
+				message->SendReply(&reply);
+				break;
+			}
+			case craft_mobile::kSheetChoice:
+			{
+				PcEvent event = MakeEvent(PC_SHEET_ANSWER);
+				event.id = message->GetInt32("sheet", 0);
+				event.x = message->GetInt32("index", -1);
+				Push(event);
+				break;
+			}
+			case craft_mobile::kTextFocus:
+				if (message->HasBool("text"))
+					fTextFocus = message->GetBool("text", false);
+				if (fMobile)
+					craft_mobile::FollowTextFocus(this, fView, fTextFocus,
+						message->GetBool("settled", false));
+				break;
 			case B_COLORS_UPDATED:
 				Push(MakeEvent(PC_COLORS));
 				break;
@@ -1060,6 +1116,12 @@ private:
 	bool fPendingMenu;
 	bool fPendingRebuild;
 	std::string fPendingSpec;
+
+	// air/OS Mobile: the touch layout is on, the desktop's size limits, and
+	// whether the interface has a text field with the focus.
+	bool fMobile;
+	craft_mobile::SizeLimits fLimits;
+	bool fTextFocus;
 };
 
 
@@ -1409,6 +1471,12 @@ pc_host_open_window(const char* title, float x, float y, float width,
 	}
 	if (zoomed)
 		sWindow->Zoom();
+	// In a running MobileShell the touch layout starts at once, and the
+	// shell fits the borderless window between its panels.
+	PcWindow* window = sWindow;
+	BMobileKit::PrepareWindow(window, [window](bool mobile) {
+		window->SetMobileView(mobile);
+	});
 	sWindow->Show();
 	return 0;
 }
@@ -1585,6 +1653,16 @@ pc_host_window_command(int32_t command, float a, float b)
 {
 	if (sWindow == NULL || !sWindow->Lock())
 		return;
+	// In air/OS Mobile the shell places and sizes the window; full screen
+	// is the space it gives (the interface hides its own bars).
+	if (sWindow->IsMobile()) {
+		if (command == 7)
+			sFullscreen = a != 0;
+		if (command != 3 && command != 5) {
+			sWindow->Unlock();
+			return;
+		}
+	}
 	switch (command) {
 		case 1:
 		{
@@ -1749,6 +1827,43 @@ pc_host_device_scale()
 	if (best < 100 || best > 400)
 		return 1;
 	return best / 100.0f;
+}
+
+
+// air/OS Mobile (native/mobile.h): the kit's skin's colours into out
+// (craft_mobile::kSkinColors RGBA) and whether the skin is dark.
+int32_t
+pc_host_mobile_skin(uint8_t* out)
+{
+	return craft_mobile::ExportSkin(out);
+}
+
+
+// A native action sheet over the window: items one per line ('!' first: a
+// destructive one). The answer comes as a PC_SHEET_ANSWER event with the id.
+void
+pc_host_action_sheet(int32_t id, const char* title, const char* items)
+{
+	if (sWindow == NULL || !sWindow->Lock()) {
+		PcEvent event = MakeEvent(PC_SHEET_ANSWER);
+		event.id = id;
+		event.x = -1;
+		Push(event);
+		return;
+	}
+	craft_mobile::OpenSheet(sWindow, id, title, items);
+	sWindow->Unlock();
+}
+
+
+// The kit's toast in the middle of the window, for a moment.
+void
+pc_host_toast(const char* text)
+{
+	if (sWindow == NULL || !sWindow->Lock())
+		return;
+	BMobileKit::ShowToast(sWindow, text);
+	sWindow->Unlock();
 }
 
 
@@ -2026,9 +2141,19 @@ void
 pc_host_ime_caret(int32_t known, float left, float top, float right,
 	float bottom)
 {
-	std::lock_guard<std::mutex> lock(sImeLock);
-	sImeCaretKnown = known != 0;
-	sImeCaret.Set(left, top, right, bottom);
+	bool changed;
+	{
+		std::lock_guard<std::mutex> lock(sImeLock);
+		changed = sImeCaretKnown != (known != 0);
+		sImeCaretKnown = known != 0;
+		sImeCaret.Set(left, top, right, bottom);
+	}
+	// In air/OS Mobile the shell's keyboard follows the text field.
+	if (changed && sWindow != NULL) {
+		BMessage focus(craft_mobile::kTextFocus);
+		focus.AddBool("text", known != 0);
+		sWindow->PostMessage(&focus);
+	}
 }
 
 

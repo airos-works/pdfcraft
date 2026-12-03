@@ -55,6 +55,9 @@ pub struct Shell {
     title: String,
     /// The menu bar items chosen, for the native menu (`menu.rs`) to take each frame.
     picks: Picks,
+    /// air/OS Mobile shows the touch layout (the shell's [`kind::MOBILE_VIEW`]); the kit's touch
+    /// target in logical pixels.
+    mobile: Option<f32>,
 }
 
 /// egui's cursor as one of Haiku's `BCursorID`s.
@@ -171,6 +174,7 @@ impl Shell {
             screenshots: Vec::new(),
             title: String::new(),
             picks,
+            mobile: None,
         })
     }
 
@@ -245,6 +249,33 @@ impl Shell {
             }
         }
         due
+    }
+
+    /// The touch layout with the kit's target size (logical pixels) and skin, or the desktop's.
+    fn set_mobile(&mut self, target: Option<f32>) {
+        if target.is_some() != self.mobile.is_some() {
+            log::info!("air/OS Mobile: {} layout", if target.is_some() { "touch" } else { "desktop" });
+        }
+        self.mobile = target;
+        let env = target.map(|t| {
+            let (colors, dark) = host::mobile_skin();
+            pdfcraft_ui_egui::touch::TouchEnv {
+                target: t / self.ui_scale.max(0.5),
+                skin: pdfcraft_ui_egui::touch::chrome::Skin::from_rgba(&colors, dark),
+            }
+        });
+        self.app.set_touch(env);
+    }
+
+    /// The native sheets and toasts the touch layout asked for.
+    fn touch_requests(&mut self) {
+        let (sheets, toasts) = self.app.touch_requests();
+        for s in sheets {
+            host::action_sheet(s.id as i32, &s.title, &s.items);
+        }
+        for t in toasts {
+            host::toast(&t);
+        }
     }
 
     /// A point in the window (logical pixels) in egui's points.
@@ -341,7 +372,16 @@ impl Shell {
             kind::IME => self.input_method(&ev, text),
             // Run by the app at the next frame, as an in-window menu click is.
             kind::MENU => self.picks.push(text),
-            kind::COLORS => self.check_density(),
+            kind::COLORS => {
+                self.check_density();
+                // The kit's skin follows the panel colour.
+                if let Some(target) = self.mobile {
+                    self.set_mobile(Some(target));
+                }
+            }
+            // air/OS Mobile: the touch layout, or the desktop's again.
+            kind::MOBILE_VIEW => self.set_mobile((ev.x != 0.0).then_some(ev.y)),
+            kind::SHEET_ANSWER => self.app.touch_sheet_answer(ev.id as u32, (ev.x >= 0.0).then_some(ev.x as usize)),
             // The next frame picks up the new size, position or state.
             kind::RESIZED | kind::MOVED | kind::MINIMIZED => {}
             // A panel's answer after its caller stopped waiting has nobody to go to.
@@ -531,6 +571,7 @@ impl Shell {
         };
         let mut raw = raw;
         self.app.raw_input_hook(&self.ctx, &mut raw);
+        self.app.touch_input(&self.ctx, &mut raw);
         let ctx = self.ctx.clone();
         let t0 = Instant::now();
         let mut out = ctx.run_ui(raw, |ui| {
@@ -538,6 +579,7 @@ impl Shell {
             self.logic(&ctx);
             self.app.ui(ui);
         });
+        self.touch_requests();
 
         // The system side of egui's output.
         host::set_cursor(cursor_id(out.platform_output.cursor_icon));
@@ -680,6 +722,8 @@ impl Shell {
 
     /// What quitting does besides closing the window (`on_exit` in the desktop app).
     pub fn finish(&mut self) {
+        // The desktop layout's settings, not the touch layout's.
+        self.app.set_touch(None);
         save_prefs(&self.app);
         self.app.shutdown_recovery();
     }

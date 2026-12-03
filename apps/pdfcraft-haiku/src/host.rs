@@ -65,6 +65,11 @@ pub mod kind {
     /// A menu bar item was chosen; the text is its command's key (`menu.rs`).
     pub const MENU: i32 = 19;
     pub const IME: i32 = 20;
+    /// air/OS Mobile: `x` 1 when the window shows its touch layout, 0 for the desktop's; `y`
+    /// the kit's touch target size (logical pixels).
+    pub const MOBILE_VIEW: i32 = 21;
+    /// A native action sheet's answer: `id` the sheet, `x` the item's index or -1.
+    pub const SHEET_ANSWER: i32 = 22;
 }
 
 /// What an input method's [`kind::IME`] event (its `id`) says: the text being composed (the
@@ -100,6 +105,9 @@ unsafe extern "C" {
     fn pc_host_device_scale() -> f32;
     fn pc_host_refresh_rate() -> f32;
     fn pc_host_dark() -> i32;
+    fn pc_host_mobile_skin(out: *mut u8) -> i32;
+    fn pc_host_action_sheet(id: i32, title: *const c_char, items: *const c_char);
+    fn pc_host_toast(text: *const c_char);
     fn pc_host_locale(languages: *mut *mut c_char) -> *mut c_char;
     fn pc_free(data: *mut c_void);
     fn pc_clipboard_get(mime: *const c_char, len: *mut usize) -> *mut c_void;
@@ -661,4 +669,28 @@ pub fn keystore_remove(identifier: &str) -> Result<(), String> {
         0 => Ok(()),
         e => Err(error_text(e)),
     }
+}
+
+/// air/OS Mobile: the kit's skin colours (RGBA, in `touch::chrome::Skin`'s order) and whether
+/// it is the dark one.
+pub fn mobile_skin() -> (Vec<u8>, bool) {
+    let mut out = vec![0u8; pdfcraft_ui_egui::touch::chrome::SKIN_COLORS * 4];
+    // SAFETY: `out` has room for the SKIN_COLORS colours the host writes.
+    let dark = unsafe { pc_host_mobile_skin(out.as_mut_ptr()) } != 0;
+    (out, dark)
+}
+
+/// A native action sheet over the window; its answer comes as a [`kind::SHEET_ANSWER`] event.
+pub fn action_sheet(id: i32, title: &str, items: &[(String, bool)]) {
+    let lines: Vec<String> = items.iter().map(|(label, red)| format!("{}{}", if *red { "!" } else { "" }, label.replace('\n', " "))).collect();
+    let (t, x) = (c(title), c(&lines.join("\n")));
+    // SAFETY: valid C strings; the sheet copies them.
+    unsafe { pc_host_action_sheet(id, t.as_ptr(), x.as_ptr()) }
+}
+
+/// The Mobile Kit's toast over the window.
+pub fn toast(text: &str) {
+    let t = c(text);
+    // SAFETY: a valid C string; the toast copies it.
+    unsafe { pc_host_toast(t.as_ptr()) }
 }

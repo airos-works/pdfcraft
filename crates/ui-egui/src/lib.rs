@@ -72,6 +72,7 @@ pub use print_ui::{
 pub use redact_ui::{HiddenDraft, PagesDraft as RedactPagesDraft, RedactPrefs, SearchDraft as RedactSearchDraft, SearchMode as RedactSearchMode};
 pub mod i18n;
 pub mod theme;
+pub mod touch;
 mod widgets;
 
 use pdfcraft_engine::{DocId, Session};
@@ -260,6 +261,8 @@ struct PendingOpen {
 }
 
 pub struct PdfCraftApp {
+    /// air/OS Mobile's touch layout, while the window shows it (`touch`).
+    pub(crate) touch: Option<touch::Touch>,
     /// Tools side and pane widths; which panes are open is `left_open` and `right`.
     pub side_panels: side_panels::SidePanels,
     pub session: Session,
