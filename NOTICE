@@ -81,3 +81,10 @@ The air/OS native host, input mapping, CPU rasterizer and build tooling are adap
 from jmgasper/deckcraft, jmgasper/gridcraft and jmgasper/wordcraft (2026), under
 MIT OR Apache-2.0. tools/haiku/hvif.py originates in jmgasper/burrow (MIT; 2026
 Burrow contributors). See docs/haiku.md for the port's architecture and limits.
+
+air/OS Mobile Kit
+The native host uses Material Design Icons 7.4.47 by
+Pictogrammers and contributors, adapted to Haiku BShape paths by air/OS.
+https://github.com/Templarian/MaterialDesign-SVG/tree/v7.4.47
+Apache License, Version 2.0 (LICENSE-APACHE). The Mobile Kit code is
+copyright 2026 air/OS and distributed under the MIT license.
