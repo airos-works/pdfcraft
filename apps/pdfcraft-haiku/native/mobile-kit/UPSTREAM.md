@@ -1,18 +1,15 @@
 # air/OS Mobile Kit
 
-`MobileKit.h` is Mobile Kit version 3 from the air/OS Haiku fork (MIT license),
-header-only. The copy lets PdfCraft build with Haiku sysroots that predate
-Mobile Kit; air/OS SDKs ship the same header. `../mobile.h` is what the host
-uses from it (the same file is in each Craft's host).
+`MobileKit.h` is an unmodified copy of [Mobile Kit version 5](https://github.com/airos-works/haiku/blob/decfedcd3869a716ccfecb449a1529575c7d7696/headers/os/MobileKit.h)
+from the air/OS Haiku fork. Pinning the header keeps the native controls
+consistent across SDKs, including those that predate Mobile Kit.
 
-[Upstream header at 1b43406](https://github.com/airos-works/haiku/blob/1b434062978aed74ffa79a062faaf4d28b8966b5/headers/os/MobileKit.h)
+Mobile Kit adapts outlines from [Material Design Icons 7.4.47](https://github.com/Templarian/MaterialDesign-SVG/tree/v7.4.47)
+by Pictogrammers and contributors to Haiku BShape paths. The
+outlines are licensed under Apache 2.0. The rest of the header is
+distributed under the MIT license.
 
-Local change: `Detail::ThreadSkin()` keeps the skin style in a Haiku TLS slot
-(`tls_allocate()`, `tls_address()`) instead of a `static thread_local`. Haiku
-has no static TLS block, so in an executable linked as a PIE (rustc's links)
-ld turns the thread_local's access into an `%fs`-relative one that reads and
-writes outside the thread's TLS slots, or into an `R_X86_64_TPOFF64`
-relocation that runtime_loader refuses ("Troubles relocating: Bad data").
-The Haiku tree has the same fix as fd6760ec84 (on the `mobile-views` branch,
-on its way to master): drop this note when the header is next updated from
-upstream.
+Keep the upstream use of a Haiku TLS slot in `Detail::ThreadSkin()`.
+Static thread-local storage can produce relocations that Haiku's loader
+cannot resolve in a Rust executable. Check x86_64 builds with
+`readelf -rW BIN | grep TPOFF64` and `objdump -d BIN | grep '%fs:'`.
