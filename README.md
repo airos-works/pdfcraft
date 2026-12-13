@@ -65,14 +65,14 @@ Based on [PdfCraft](https://github.com/storytold/pdfcraft) by the ArtCraft team;
 <!-- airos-ci:latest-builds:start -->
 ## Latest builds
 
-Built automatically by air/OS CI from commit `aa5a4bf` on 2026-12-13 ([all files](https://github.com/airos-works/pdfcraft/releases/tag/latest)).
+Built automatically by air/OS CI from commit `f45e01b` on 2026-12-13 ([all files](https://github.com/airos-works/pdfcraft/releases/tag/latest)).
 
 | Architecture | Package |
 |---|---|
-| arm64 | [pdfcraft-0.18.0.airos1-5-arm64.hpkg](https://github.com/airos-works/pdfcraft/releases/download/latest/pdfcraft-0.18.0.airos1-5-arm64.hpkg) |
-| x86_64 | [pdfcraft-0.18.0.airos1-5-x86_64.hpkg](https://github.com/airos-works/pdfcraft/releases/download/latest/pdfcraft-0.18.0.airos1-5-x86_64.hpkg) |
+| arm64 | [pdfcraft-0.18.0.airos1-6-arm64.hpkg](https://github.com/airos-works/pdfcraft/releases/download/latest/pdfcraft-0.18.0.airos1-6-arm64.hpkg) |
+| x86_64 | [pdfcraft-0.18.0.airos1-6-x86_64.hpkg](https://github.com/airos-works/pdfcraft/releases/download/latest/pdfcraft-0.18.0.airos1-6-x86_64.hpkg) |
 
-Install with `pkgman install <file>`, or copy the file into `/boot/system/packages`. Haiku SDK: x86_64 hrev60207-3555-g7222a91663, arm64 hrev60207-3572-g0b3e554d54.
+Install with `pkgman install <file>`, or copy the file into `/boot/system/packages`. Haiku SDK: x86_64 hrev60207-3574-gfbeb58ce19, arm64 hrev60207-3574-gfbeb58ce19.
 <!-- airos-ci:latest-builds:end -->
 
 ## Community
