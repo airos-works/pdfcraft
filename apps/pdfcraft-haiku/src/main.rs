@@ -24,7 +24,6 @@ mod gpu;
 #[cfg(target_os = "haiku")]
 mod host;
 #[cfg(target_os = "haiku")]
-#[path = "../../pdfcraft/src/logging.rs"]
 mod logging;
 #[cfg(target_os = "haiku")]
 mod present;
@@ -91,19 +90,9 @@ OPTIONS:
         Some(config_dir()?.join("logs"))
     }
 
-    /// Persist the upstream application settings atomically.
-    pub fn save_prefs(app: &PdfCraftApp) {
-        if prefs_enabled()
-            && let Some(dir) = config_dir()
-            && let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| {
-                pdfcraft_platform::staging::write_atomically(
-                    &dir.join("ui.json"),
-                    app.persist().as_bytes(),
-                    pdfcraft_platform::staging::StagingName::TagThenSuffix,
-                )
-            })
-        {
-            log::warn!("saving preferences: {e}");
+    pub fn save_prefs(app: &mut PdfCraftApp) {
+        if prefs_enabled() {
+            app.save_settings();
         }
     }
 
@@ -163,44 +152,40 @@ OPTIONS:
     fn interface(args: Args, scale: f32) {
         let ctx = egui::Context::default();
         ctx.set_embed_viewports(true);
-        let mut app = PdfCraftApp::new();
-        // First start (or settings from before Units existed): the region's unit, as the desktop app.
-        app.units = pdfcraft_ui_egui::units::Unit::system();
-        if prefs_enabled()
-            && let Some(dir) = config_dir()
-            && let Ok(json) = std::fs::read_to_string(dir.join("ui.json"))
-        {
-            app.restore(&json);
+        let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::current(), std::sync::Arc::new(craft::window::system::SystemWindows));
+        let fonts = pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::current());
+        if let Err(e) = craft::ui::shell::embed::install(&ctx, spec, &fonts) {
+            host::alert("PdfCraft", &format!("Could not start the UI: {e}"));
+            return;
         }
-        app.integrated_titlebar = false;
-        // Digital IDs can be kept in the Key Store (`tools/sign_ui/key_store.rs` in the UI crate).
-        app.os_key_store_ids = true;
-        app.motion.reduced = true;
         if let Err(e) = services::install() {
             log::error!("{e}");
             return;
         }
+        let mut app = PdfCraftApp::new(&ctx);
+        app.requires_native_frame = true;
+        app.os_key_store_ids = true;
+        app.set_startup_update_check(false);
         if let Some(file) = args.control {
-            let client = app.attach_control(&ctx);
-            match pdfcraft_ui_egui::control::serve(client).and_then(|endpoint| write_control_file(&file, endpoint.port, &endpoint.token)) {
-                Ok(()) => {}
-                Err(e) => {
-                    host::alert("PdfCraft", &format!("Could not start control channel: {e}"));
-                    return;
-                }
+            let mut start = || -> Result<(), String> {
+                let token = craft::automation::security::generate_token().map_err(|e| e.to_string())?;
+                let host = craft::ui::runtime::windows::WindowHost::of(&ctx);
+                let (requests, listening) = craft::automation::server::listen(0, token.clone(), host).map_err(|e| e.to_string())?;
+                write_control_file(&file, listening.addr.port(), &token).map_err(|e| e.to_string())?;
+                app.attach_control(craft::automation::ControlChannel::new(requests), Some(listening));
+                Ok(())
+            };
+            if let Err(e) = start() {
+                host::alert("PdfCraft", &format!("Could not start control channel: {e}"));
+                return;
             }
-        }
-        if std::env::var_os("PDFCRAFT_NO_RECOVERY").is_none()
-            && let Some(dir) = pdfcraft_ui_egui::RecoveryStore::default_dir()
-        {
-            app.enable_recovery(pdfcraft_ui_egui::RecoveryStore::new(dir));
         }
         // With Preferences ▸ Reopen last session on, last session's files come back first; files
         // named on the command line (Tracker's) open after them, in front, as on the desktop.
         app.reopen_last_files(&args.files);
         for f in &args.files {
             if args.two_paged {
-                app.open_path_with_display(f, pdfcraft_ui_egui::canvas::PageLayout::TwoUp, false);
+                app.open_path_with_display(f, craft::pages::PageDisplay::TwoUp, false);
             } else {
                 app.open_path(f);
             }
@@ -208,7 +193,7 @@ OPTIONS:
         // An explicit --layout still wins for the active document, whatever the order.
         let defer_layout = args.two_paged && !args.files.is_empty();
         for (key, value) in args.options {
-            let result = if defer_layout && key == "layout" { app.set_launch_layout(&value) } else { app.set_option(&key, &value) };
+            let result = if defer_layout && key == "layout" { app.set_launch_layout(&value) } else { app.set_option(&ctx, &key, &value) };
             if let Err(e) = result {
                 log::warn!("--{key}: {e}");
             }
@@ -245,7 +230,7 @@ OPTIONS:
                 .collect()
         }));
         let jobs = store.clone();
-        app.print_submitter = Some(std::sync::Arc::new(move |pdf: &[u8], job: &spool::Job, _sent: &mut dyn FnMut(usize, usize)| {
+        app.spooler = Some(std::sync::Arc::new(move |pdf: &[u8], job: &spool::Job| {
             let Some(printer) = job.printer.as_deref() else { return Err("no printer was chosen".to_owned()) };
             let options = print::Options {
                 title: job.title.clone(),
@@ -275,7 +260,8 @@ OPTIONS:
             }
             result
         }));
-        app.printer_preferences = Some(std::sync::Arc::new(move |printer: &str| {
+        app.driver_dialog = Some(std::sync::Arc::new(move |job: &mut spool::Job, _| {
+            let Some(printer) = job.printer.as_deref() else { return Err("no printer was chosen".to_owned()) };
             let (printer, store) = (printer.to_owned(), store.clone());
             // The dialogs wait for the user: not on the interface thread.
             std::thread::Builder::new()
@@ -284,7 +270,7 @@ OPTIONS:
                     Ok(()) | Err(print::Error::Cancelled) => {}
                     Err(e) => log::warn!("setting up {printer}: {e}"),
                 })
-                .map(|_| ())
+                .map(|_| true)
                 .map_err(|e| e.to_string())
         }));
     }

@@ -98,7 +98,8 @@ pub fn describe(bar: &MenuBar) -> (String, HashMap<String, Chosen>) {
                     out.push_str("E\n");
                 }
                 // AppKit's own items (Services, Zoom…): only the Mac layout has them.
-                Node::Standard { .. } => {}
+                Node::Heading(label) => out.push_str(&format!("I{SEP}{SEP}{}{SEP}0{SEP}0{SEP}0\n", field(label))),
+                _ => {}
             }
         }
     }
@@ -202,7 +203,7 @@ mod backend {
                 .filter_map(|key| self.items.get(&key))
                 // A mouse click, or Enter in an open menu: the item's key equivalents reach egui
                 // as keys and never come this way.
-                .map(|c| dispatch.chosen(&c.command, c.shortcut.as_ref(), c.layout_shortcut, None))
+                .map(|c| dispatch.chosen(&c.command, c.shortcut.as_ref(), c.layout_shortcut, false, Default::default(), None))
                 .collect()
         }
 
