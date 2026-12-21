@@ -264,13 +264,10 @@ mod tests {
             file.push(Item::new("file.save", "Save").into());
         }
         file.push(Item::new(Builtin::Quit.command(), "Quit").into());
-        MenuBar {
-            menus: vec![
-                Menu::new("File", file).role(MenuRole::File),
-                Menu::new("View", vec![Item::new("view.full_screen", "Full screen").enabled(false).check(full_screen).into()]).role(MenuRole::View),
-            ],
-            documents: Vec::new(),
-        }
+        MenuBar::new(vec![
+            Menu::new("File", file).role(MenuRole::File),
+            Menu::new("View", vec![Item::new("view.full_screen", "Full screen").enabled(false).check(full_screen).into()]).role(MenuRole::View),
+        ])
     }
 
     #[test]
