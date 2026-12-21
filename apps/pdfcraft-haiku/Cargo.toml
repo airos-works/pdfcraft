@@ -25,6 +25,7 @@ name = "PdfCraft"
 path = "src/main.rs"
 
 [dependencies]
+craft = { workspace = true, features = ["platform", "automation", "automation-agents", "control-agents", "pages", "quit", "ui", "window"] }
 pdfcraft-engine = { workspace = true }
 pdfcraft-platform = { workspace = true }
 pdfcraft-ui-egui = { workspace = true }

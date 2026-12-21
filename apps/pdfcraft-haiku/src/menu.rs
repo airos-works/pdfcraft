@@ -98,7 +98,8 @@ pub fn describe(bar: &MenuBar) -> (String, HashMap<String, Chosen>) {
                     out.push_str("E\n");
                 }
                 // AppKit's own items (Services, Zoom…): only the Mac layout has them.
-                Node::Standard { .. } => {}
+                Node::Heading(label) => out.push_str(&format!("I{SEP}{SEP}{}{SEP}0{SEP}0{SEP}0\n", field(label))),
+                _ => {}
             }
         }
     }
@@ -202,7 +203,7 @@ mod backend {
                 .filter_map(|key| self.items.get(&key))
                 // A mouse click, or Enter in an open menu: the item's key equivalents reach egui
                 // as keys and never come this way.
-                .map(|c| dispatch.chosen(&c.command, c.shortcut.as_ref(), c.layout_shortcut, None))
+                .map(|c| dispatch.chosen(&c.command, c.shortcut.as_ref(), c.layout_shortcut, false, Default::default(), None))
                 .collect()
         }
 
@@ -263,13 +264,10 @@ mod tests {
             file.push(Item::new("file.save", "Save").into());
         }
         file.push(Item::new(Builtin::Quit.command(), "Quit").into());
-        MenuBar {
-            menus: vec![
-                Menu::new("File", file).role(MenuRole::File),
-                Menu::new("View", vec![Item::new("view.full_screen", "Full screen").enabled(false).check(full_screen).into()]).role(MenuRole::View),
-            ],
-            documents: Vec::new(),
-        }
+        MenuBar::new(vec![
+            Menu::new("File", file).role(MenuRole::File),
+            Menu::new("View", vec![Item::new("view.full_screen", "Full screen").enabled(false).check(full_screen).into()]).role(MenuRole::View),
+        ])
     }
 
     #[test]

@@ -81,6 +81,7 @@ fn set_image(data: ImageData<'_>) -> Result<(), String> {
 }
 pub fn install() -> Result<(), &'static str> {
     native_services::install(native_services::Services {
+        clipboard: || Box::new(NativeClipboard),
         pick,
         clipboard_text: || clipboard_text().ok_or_else(|| "no text on the clipboard".into()),
         clipboard_image,
@@ -107,4 +108,85 @@ pub fn type_saved() -> bool {
         }
     });
     !saved.is_empty()
+}
+
+use craft::platform::clipboard::{BITMAP, ClipboardBackend, ClipboardError, ClipboardImage, Flavor, HTML, TEXT};
+pub struct NativeClipboard;
+
+impl ClipboardBackend for NativeClipboard {
+    fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+        let text = |mime: &str| flavors.iter().find(|f| f.mime == mime).and_then(|f| std::str::from_utf8(&f.data).ok());
+        for (i, f) in flavors.iter().enumerate() {
+            if matches!(f.mime.as_ref(), TEXT | HTML) && host::clipboard_set(text(TEXT).unwrap_or_default(), text(HTML)) {
+                return Ok(i);
+            }
+            if let Some(image) = f.rgba8_image() {
+                use image::ImageEncoder;
+                let mut png = Vec::new();
+                image::codecs::png::PngEncoder::new(&mut png)
+                    .write_image(&image.rgba, image.width, image.height, image::ExtendedColorType::Rgba8)
+                    .map_err(|_| ClipboardError::Unavailable)?;
+                if host::clipboard_set_picture("image/png", &png) {
+                    return Ok(i);
+                }
+            } else if f.mime.starts_with("image/") && host::clipboard_set_picture(&f.mime, &f.data) {
+                return Ok(i);
+            }
+        }
+        if flavors.is_empty() && host::clipboard_set("", None) {
+            return Ok(0);
+        }
+        Err(ClipboardError::Unavailable)
+    }
+
+    fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        for &mime in mimes {
+            if mime == BITMAP {
+                if let Some(image) = self.read_image(limit)? {
+                    return Ok(Some(Flavor::rgba8(&image)));
+                }
+            } else if let Some(bytes) = host::clipboard_get(mime) {
+                if bytes.len() as u64 > limit {
+                    return Err(ClipboardError::TooLarge { limit });
+                }
+                return Ok(Some(Flavor::new(mime.to_owned(), bytes)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        for mime in ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"] {
+            if let Some(bytes) = host::clipboard_get(mime) {
+                if bytes.len() as u64 > limit {
+                    return Err(ClipboardError::TooLarge { limit });
+                }
+                let mut reader =
+                    image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|_| ClipboardError::Unavailable)?;
+                let mut limits = image::Limits::default();
+                limits.max_alloc = Some(limit);
+                reader.limits(limits);
+                if let Ok(img) = reader.decode() {
+                    if u64::from(img.width()) * u64::from(img.height()) > limit / 4 {
+                        return Err(ClipboardError::TooLarge { limit });
+                    }
+                    return Ok(Some(ClipboardImage { width: img.width(), height: img.height(), rgba: img.into_rgba8().into_raw() }));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn read_files(&mut self, limit: usize) -> Result<Option<Vec<std::path::PathBuf>>, ClipboardError> {
+        let Some(paths) = host::clipboard_paths() else { return Ok(None) };
+        let paths: Vec<_> = paths.lines().filter(|s| !s.is_empty()).map(PathBuf::from).collect();
+        if paths.len() > limit {
+            return Err(ClipboardError::TooLarge { limit: limit as u64 });
+        }
+        Ok(Some(paths))
+    }
+
+    fn has(&mut self, mimes: &[&str]) -> bool {
+        mimes.iter().any(|&m| host::clipboard_get(if m == BITMAP { "image/png" } else { m }).is_some())
+    }
 }

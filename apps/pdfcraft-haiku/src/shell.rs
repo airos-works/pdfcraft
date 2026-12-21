@@ -381,7 +381,7 @@ impl Shell {
             }
             // air/OS Mobile: the touch layout, or the desktop's again.
             kind::MOBILE_VIEW => self.set_mobile((ev.x != 0.0).then_some(ev.y)),
-            kind::SHEET_ANSWER => self.app.touch_sheet_answer(ev.id as u32, (ev.x >= 0.0).then_some(ev.x as usize)),
+            kind::SHEET_ANSWER => self.app.touch_sheet_answer(&self.ctx, ev.id as u32, (ev.x >= 0.0).then_some(ev.x as usize)),
             // The next frame picks up the new size, position or state.
             kind::RESIZED | kind::MOVED | kind::MINIMIZED => {}
             // A panel's answer after its caller stopped waiting has nobody to go to.
@@ -724,7 +724,7 @@ impl Shell {
     pub fn finish(&mut self) {
         // The desktop layout's settings, not the touch layout's.
         self.app.set_touch(None);
-        save_prefs(&self.app);
+        save_prefs(&mut self.app);
         self.app.shutdown_recovery();
     }
 }

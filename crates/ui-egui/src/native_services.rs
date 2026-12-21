@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 pub struct Services {
+    pub clipboard: fn() -> Box<dyn craft::platform::clipboard::ClipboardBackend>,
     pub pick: fn(file_dialog::AsyncFileDialog) -> Vec<PathBuf>,
     pub clipboard_text: fn() -> Result<String, String>,
     pub clipboard_image: fn() -> Result<clipboard::ImageData<'static>, String>,
@@ -147,5 +148,28 @@ pub mod key_store {
 
     pub fn remove(identifier: &str) -> Result<(), String> {
         (store()?.remove)(identifier)
+    }
+}
+
+use craft::platform::clipboard::{ClipboardBackend, ClipboardError, ClipboardImage, Flavor};
+pub struct HostClipboard;
+fn native_clipboard() -> Result<Box<dyn ClipboardBackend>, ClipboardError> {
+    Ok((SERVICES.get().ok_or(ClipboardError::Unavailable)?.clipboard)())
+}
+impl ClipboardBackend for HostClipboard {
+    fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+        native_clipboard()?.write(flavors)
+    }
+    fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        native_clipboard()?.read(mimes, limit)
+    }
+    fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        native_clipboard()?.read_image(limit)
+    }
+    fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+        native_clipboard()?.read_files(limit)
+    }
+    fn has(&mut self, mimes: &[&str]) -> bool {
+        native_clipboard().is_ok_and(|mut c| c.has(mimes))
     }
 }

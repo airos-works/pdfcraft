@@ -21,9 +21,11 @@ use std::collections::HashSet;
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 use pdfcraft_engine::DocId;
 
-use crate::canvas::{Fit, PageLayout};
+use crate::canvas::Fit;
 use crate::comments::{self, CommentTool};
-use crate::theme::Tokens;
+use craft::behavior::canvas::ZoomScheme;
+use craft::pages::PageDisplay as PageLayout;
+
 use crate::{PdfCraftApp, QuickTool, RightPanel};
 use chrome::{Accessory, BarItem, Button, Edge, Glyph, Metrics, Row, Segment, Skin};
 
@@ -128,7 +130,7 @@ enum Act {
 struct ViewState {
     id: DocId,
     fit: Fit,
-    zoom: f32,
+    zoom: f64,
     layout: PageLayout,
     continuous: bool,
     organize: bool,
@@ -177,22 +179,29 @@ impl PdfCraftApp {
     pub fn set_touch(&mut self, env: Option<TouchEnv>) {
         match (env, self.touch.as_mut()) {
             (Some(env), Some(t)) => {
-                t.m = Metrics::new(env.target, crate::theme::semibold(12.0).family);
+                t.m = Metrics::new(env.target, egui::FontFamily::Proportional);
                 t.skin = env.skin;
             }
             (Some(env), None) => {
                 let views = self
                     .views
                     .iter()
-                    .map(|v| ViewState { id: v.id, fit: v.fit, zoom: v.zoom, layout: v.layout, continuous: v.continuous(), organize: v.organize })
+                    .map(|v| ViewState {
+                        id: v.id,
+                        fit: v.fit(),
+                        zoom: v.zoom(),
+                        layout: v.view.display,
+                        continuous: v.continuous(),
+                        organize: v.organize,
+                    })
                     .collect();
-                let desktop = Desktop { left_open: self.left_open, right: self.right, quick_tool: self.quick_tool, views };
+                let desktop = Desktop { left_open: self.left_open(), right: self.right(), quick_tool: self.quick_tool, views };
                 self.palette_open = false;
                 // A search lives in the Search sheet, as in the desktop's Search panel (no find
                 // bar over the pages).
-                self.right = Some(RightPanel::Search);
+                self.set_right(Some(RightPanel::Search));
                 self.touch = Some(Touch {
-                    m: Metrics::new(env.target, crate::theme::semibold(12.0).family),
+                    m: Metrics::new(env.target, egui::FontFamily::Proportional),
                     skin: env.skin,
                     home: false,
                     tool: None,
@@ -210,17 +219,20 @@ impl PdfCraftApp {
             (None, Some(_)) => {
                 if let Some(t) = self.touch.take() {
                     let d = t.desktop;
-                    self.left_open = d.left_open;
-                    self.right = d.right;
+                    self.set_left_open(d.left_open);
+                    self.set_right(d.right);
                     self.quick_tool = d.quick_tool;
                     for s in d.views {
                         if let Some(v) = self.views.iter_mut().find(|v| v.id == s.id) {
                             v.organize = s.organize;
-                            v.set_display(s.layout, s.continuous);
+                            v.view.display = s.layout;
+                            v.view.continuous = s.continuous;
+                            v.view.go_to(v.current());
                             if s.fit == Fit::None {
-                                v.set_zoom(s.zoom);
+                                v.view.fit = Fit::None;
+                                v.view.zoom = s.zoom;
                             } else {
-                                v.set_fit(s.fit);
+                                v.view.fit = s.fit;
                             }
                             // The touch layout's search was in its sheet: the find bar is the
                             // desktop's.
@@ -308,7 +320,7 @@ impl PdfCraftApp {
     }
 
     /// A native sheet's answer: the item chosen, or `None` when it was dismissed.
-    pub fn touch_sheet_answer(&mut self, id: u32, index: Option<usize>) {
+    pub fn touch_sheet_answer(&mut self, ctx: &egui::Context, id: u32, index: Option<usize>) {
         let Some(t) = self.touch.as_mut() else { return };
         let Some((asked, acts)) = t.asked.take() else { return };
         if asked != id {
@@ -318,12 +330,12 @@ impl PdfCraftApp {
         let Some(act) = index.and_then(|i| acts.get(i).cloned()) else { return };
         match act {
             Act::Execute(cmd) => {
-                self.execute(cmd);
+                self.execute(ctx, cmd);
             }
             Act::Open => self.open_dialog(),
             Act::Close => {
                 if let Some(i) = self.active {
-                    self.request_close_tab(i);
+                    self.request_close_tab(ctx, i);
                 }
             }
         }
@@ -348,16 +360,14 @@ fn child(ui: &mut Ui, rect: Rect, salt: &str) -> Ui {
 /// The whole window in the touch layout.
 pub(crate) fn ui(app: &mut PdfCraftApp, ui: &mut Ui) {
     let Some(t) = app.touch.as_mut() else { return };
-    // Notices have no toast area of their own here: the kit's toast shows them.
-    if let Some((msg, _)) = app.toast.take() {
-        t.toasts.push(msg);
-    }
     // Documents opened here read as on a tablet: one page across, fitted to the width.
     for v in &mut app.views {
         if t.fitted.insert(v.id) {
             v.organize = false;
-            v.set_display(PageLayout::Single, true);
-            v.set_fit(Fit::Width);
+            v.view.display = PageLayout::Single;
+            v.view.continuous = true;
+            v.view.go_to(v.current());
+            v.view.fit = Fit::Width;
         }
         // Search is the sheet's: no find bar over the pages.
         if let Some(f) = v.find.as_mut() {
@@ -367,7 +377,7 @@ pub(crate) fn ui(app: &mut PdfCraftApp, ui: &mut Ui) {
     let (m, skin, home) = (t.m.clone(), t.skin, t.home);
     let full = ui.max_rect();
     let phone = m.is_phone(full.width());
-    ui.painter().rect_filled(full, 0.0, Tokens::get(ui.ctx()).chrome);
+    ui.painter().rect_filled(full, 0.0, ui.visuals().panel_fill);
     match app.active {
         Some(index) if !home && index < app.views.len() => reader(app, ui, index, full, &m, &skin, phone),
         _ => start_screen(app, ui, full, &m, &skin),
@@ -426,7 +436,7 @@ fn start_screen(app: &mut PdfCraftApp, ui: &mut Ui, full: Rect, m: &Metrics, ski
                     set_home(app, false);
                 }
                 Some(1) => {
-                    app.execute("create.blank");
+                    app.execute(ui.ctx(), "create.blank");
                     set_home(app, false);
                 }
                 _ => {}
@@ -489,8 +499,8 @@ fn reader(app: &mut PdfCraftApp, ui: &mut Ui, index: usize, full: Rect, m: &Metr
     match chrome::title_bar(ui, bar, Edge::Top, m, skin, &title, &left, &right) {
         Some("documents") => set_home(app, true),
         Some("more") => more_sheet(app),
-        Some("undo") => app.undo(),
-        Some("redo") => app.redo(),
+        Some("undo") => app.undo(ui.ctx()),
+        Some("redo") => app.redo(ui.ctx()),
         Some("organize") => {
             let v = &mut app.views[index];
             if v.organize {
@@ -584,8 +594,7 @@ fn more_sheet(app: &mut PdfCraftApp) {
 /// The pages, as the desktop draws them (continuous, fitted to the width unless zoomed), with
 /// the page number over them. A finger scrolls; a markup tool draws (see `touch_input`).
 fn pages(app: &mut PdfCraftApp, ui: &mut Ui, index: usize, rect: Rect, m: &Metrics) {
-    let t = Tokens::get(ui.ctx());
-    ui.painter().rect_filled(rect, 0.0, t.pasteboard);
+    ui.painter().rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
     if let Some(touch) = app.touch.as_mut() {
         touch.pages = Some(rect);
     }
@@ -600,7 +609,7 @@ fn pages(app: &mut PdfCraftApp, ui: &mut Ui, index: usize, rect: Rect, m: &Metri
     if n == 0 {
         return;
     }
-    let text = format!("{} of {}", v.current + 1, n);
+    let text = format!("{} of {}", v.current() + 1, n);
     let font = m.font(0.85);
     let galley = ui.painter().layout_no_wrap(text, font, Color32::WHITE);
     let size = galley.size() + vec2(m.text * 1.4, m.text * 0.6);
@@ -615,85 +624,29 @@ fn pages(app: &mut PdfCraftApp, ui: &mut Ui, index: usize, rect: Rect, m: &Metri
 /// The pages' thumbnails: a column (tablet) or a grid (the phone's Pages sheet). A tap goes to
 /// the page.
 fn thumbnails(app: &mut PdfCraftApp, ui: &mut Ui, index: usize, rect: Rect, m: &Metrics, grid: bool) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let p = ui.painter().clone();
-    p.rect_filled(rect, 0.0, t.chrome);
-    if !grid {
-        p.vline(rect.max.x - 0.5, rect.y_range(), Stroke::new(1.0, t.divider));
-    }
-    let Some(doc) = app.session.get(app.views[index].id) else { return false };
-    let sizes: Vec<(f32, f32)> = doc.info.pages.iter().map(|p| (p.width.max(1.0), p.height.max(1.0))).collect();
+    use craft::pages::ui::{PageThumbnails, ThumbnailEvent};
+    use craft::ui::style::DataColor;
     let view = &mut app.views[index];
-    let cur = view.current;
-    let n = sizes.len();
-    let pad = (m.text * 0.8).round();
-    let cols = if grid { ((rect.width() / (m.target * 3.0)).floor() as usize).clamp(2, 6) } else { 1 };
-    let cell_w = (rect.width() - pad) / cols as f32;
-    let tw = cell_w - pad;
-    // Cells as tall as the tallest page shape, with the number under it.
-    let tallest = sizes.iter().map(|(w, h)| h / w).fold(0.0_f32, f32::max).clamp(0.3, 2.0);
-    let cell_h = tw * tallest + m.text * 1.6;
-    let rows = n.div_ceil(cols);
+    let source = crate::canvas::pictures::DocPages::new(&app.session, view.id).rotated(view.view.rotation);
+    let cur = view.current();
     let mut c = child(ui, rect, if grid { "touch-thumb-grid" } else { "touch-thumbs" });
-    let scroll_key = c.scope_id().with("scrolled-to");
-    let changed = c.data_mut(|d| {
-        let last: Option<usize> = d.get_temp(scroll_key);
-        d.insert_temp(scroll_key, cur);
-        last != Some(cur)
+    let key = c.scope_id().with("scrolled-to");
+    let reveal = c.data_mut(|d| {
+        let last = d.get_temp::<usize>(key);
+        d.insert_temp(key, cur);
+        (last != Some(cur)).then_some(cur)
     });
-    let mut go = None;
-    egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(
-        &mut c,
-        |ui| {
-            let (all, _) = ui.allocate_exact_size(vec2(rect.width(), rows as f32 * cell_h + pad), Sense::hover());
-            let clip = ui.clip_rect();
-            for (i, (w, h)) in sizes.iter().enumerate() {
-                let (row, col) = (i / cols, i % cols);
-                let cell = Rect::from_min_size(all.min + vec2(pad + col as f32 * cell_w, pad + row as f32 * cell_h), vec2(tw, cell_h - pad));
-                let aspect = h / w;
-                let (iw, ih) = if aspect > tallest { (tw * tallest / aspect, tw * tallest) } else { (tw, tw * aspect) };
-                let img = Rect::from_min_size(pos2(cell.center().x - iw / 2.0, cell.min.y + (tw * tallest - ih) / 2.0), vec2(iw, ih));
-                let visible = clip.intersects(cell);
-                if visible || clip.expand(cell_h * 3.0).intersects(cell) {
-                    view.need_thumbnail(i, visible);
-                }
-                let resp = ui.interact(cell, ui.scope_id().with(("page", i)), Sense::click());
-                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, i == cur, format!("Page {}", i + 1)));
-                let p = ui.painter();
-                p.rect_filled(img.translate(vec2(1.0, 2.0)), CornerRadius::ZERO, Color32::from_black_alpha(40));
-                match view.thumb(i) {
-                    Some(tex) => {
-                        p.rect_filled(img, CornerRadius::ZERO, Color32::WHITE);
-                        p.image(tex.id(), img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                    }
-                    None => {
-                        p.rect_filled(img, CornerRadius::ZERO, Color32::WHITE);
-                    }
-                }
-                if i == cur {
-                    p.rect_stroke(
-                        img.expand(2.0),
-                        CornerRadius::same(3),
-                        Stroke::new(3.0, Color32::from_rgb(40, 110, 225)),
-                        egui::StrokeKind::Outside,
-                    );
-                } else {
-                    p.rect_stroke(img, CornerRadius::ZERO, Stroke::new(1.0, t.border), egui::StrokeKind::Outside);
-                }
-                let ink = if i == cur { t.text } else { t.text_muted };
-                p.text(pos2(cell.center().x, img.max.y + m.text * 0.3), Align2::CENTER_TOP, format!("{}", i + 1), m.font(0.8), ink);
-                if changed && i == cur {
-                    ui.scroll_to_rect(img, None);
-                }
-                if resp.clicked() {
-                    go = Some(i);
-                }
-            }
-        },
-    );
-    if let Some(i) = go {
-        app.views[index].go_to_page(i);
-        return true;
+    let mut zoom = if grid { 1.0 } else { (rect.width() / (m.target * 3.0)).clamp(0.5, 1.5) as f64 };
+    let output = PageThumbnails::new("Pages", &source, &mut view.selected, cur, DataColor::new(Color32::WHITE))
+        .editable(false)
+        .reveal(reveal)
+        .size(&mut zoom)
+        .show(&mut c);
+    for event in output.events {
+        if let ThumbnailEvent::Go(i) = event {
+            view.go_to_page(i);
+            return true;
+        }
     }
     false
 }
@@ -743,7 +696,7 @@ fn search_sheet(app: &mut PdfCraftApp, ui: &mut Ui, index: usize, m: &Metrics, s
     if view.find.is_none() {
         view.open_find();
     }
-    let searched = view.texts.len() + view.text_failed.len();
+    let searched = view.session.texts.len() + view.session.text_failed.len();
     let pad = m.text * 0.8;
     let w = ui.available_width();
     // The field.
@@ -759,9 +712,9 @@ fn search_sheet(app: &mut PdfCraftApp, ui: &mut Ui, index: usize, m: &Metrics, s
         .margin(egui::Margin::symmetric((m.text * 0.6) as i8, ((field.height() - m.text * 1.3) / 2.0).max(2.0) as i8))
         .desired_width(field.width());
     let resp = fc.add(edit);
-    if find.focus {
+    if fc.data_mut(|d| d.get_temp::<bool>(resp.id.with("focused")).is_none()) {
         resp.request_focus();
-        find.focus = false;
+        fc.data_mut(|d| d.insert_temp(resp.id.with("focused"), true));
     }
     if find.query != find.case_query {
         view.rerun_find();
@@ -775,7 +728,7 @@ fn search_sheet(app: &mut PdfCraftApp, ui: &mut Ui, index: usize, m: &Metrics, s
     } else if count == 0 && searched < pages {
         format!("Searching… {searched} of {pages} pages")
     } else {
-        match (count, find.current) {
+        match (count, find.matches.current()) {
             (0, _) => "No matches".to_owned(),
             (n, Some(c)) => format!("{} of {n}", c + 1),
             (1, None) => "1 match".to_owned(),
@@ -795,8 +748,8 @@ fn search_sheet(app: &mut PdfCraftApp, ui: &mut Ui, index: usize, m: &Metrics, s
     // The matches.
     let Some(find) = view.find.as_ref() else { return };
     let mut rows: Vec<(String, String)> = Vec::new();
-    for (p, range) in find.matches.iter().take(300) {
-        let excerpt = match view.texts.get(p) {
+    for (p, range) in find.matches.matches().iter().map(|m| (&m.page, &m.range)).take(300) {
+        let excerpt = match view.session.texts.get(p) {
             Some(text) => {
                 let n = text.glyphs.len();
                 let flat = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -809,7 +762,7 @@ fn search_sheet(app: &mut PdfCraftApp, ui: &mut Ui, index: usize, m: &Metrics, s
         };
         rows.push((format!("Page {}", p + 1), excerpt));
     }
-    let current = find.current;
+    let current = find.matches.current();
     let dark = ui.visuals().dark_mode;
     chrome::table_background(ui.painter(), Rect::from_min_max(ui.cursor().min, ui.max_rect().max), dark);
     let mut go = None;
@@ -916,7 +869,7 @@ fn markup_sheet(app: &mut PdfCraftApp, ui: &mut Ui, m: &Metrics, skin: &Skin) {
             // The Comments panel is the desktop's; the touch layout has none to open.
             let closed = app.comments_panel_closed;
             app.comments_panel_closed = true;
-            app.execute(tool.command());
+            app.execute(ui.ctx(), tool.command());
             app.comments_panel_closed = closed;
         }
     }
@@ -927,26 +880,29 @@ fn view_sheet(app: &mut PdfCraftApp, ui: &mut Ui, index: usize, m: &Metrics, ski
     let view = &mut app.views[index];
     let row = segment_row(ui, m);
     let segs = [Segment::text("Fit Width"), Segment::text("Fit Page")];
-    let sel = match view.fit {
+    let sel = match view.fit() {
         Fit::Width => Some(0),
         Fit::Page => Some(1),
         _ => None,
     };
     match chrome::segmented(ui, ui.scope_id().with("fit"), row, m, skin, &segs, sel) {
-        Some(0) => view.set_fit(Fit::Width),
-        Some(1) => view.set_fit(Fit::Page),
+        Some(0) => view.view.fit = Fit::Width,
+        Some(1) => view.view.fit = Fit::Page,
         _ => {}
     }
     let row = segment_row(ui, m);
-    let pct = format!("{:.0}%", view.zoom * 100.0);
+    let pct = format!("{:.0}%", view.zoom() * 100.0);
     let segs = [Segment::glyph("Smaller", Glyph::ZoomOut), Segment::text(&pct), Segment::glyph("Larger", Glyph::ZoomIn)];
     match chrome::segmented(ui, ui.scope_id().with("zoom"), row, m, skin, &segs, None) {
-        Some(0) => view.zoom_step(false),
-        Some(1) => view.set_zoom(1.0),
-        Some(2) => view.zoom_step(true),
+        Some(0) => view.view.zoom_step(false, &ZoomScheme::PHOTOSHOP),
+        Some(1) => {
+            view.view.fit = Fit::None;
+            view.view.zoom = 1.0;
+        }
+        Some(2) => view.view.zoom_step(true, &ZoomScheme::PHOTOSHOP),
         _ => {}
     }
-    let two = view.layout == PageLayout::TwoUp;
+    let two = view.view.display == PageLayout::TwoUp;
     let continuous = view.continuous();
     let dark = ui.visuals().dark_mode;
     chrome::table_background(ui.painter(), Rect::from_min_max(ui.cursor().min, ui.max_rect().max), dark);
@@ -955,16 +911,22 @@ fn view_sheet(app: &mut PdfCraftApp, ui: &mut Ui, index: usize, m: &Metrics, ski
             chrome::table_header(ui, m, "Pages");
             let rows = [Row::new("Two Pages").accessory(Accessory::Switch(two)), Row::new("Continuous").accessory(Accessory::Switch(continuous))];
             match chrome::table_group(ui, ui.scope_id().with("display"), m, &rows) {
-                Some(0) => view.set_display(if two { PageLayout::Single } else { PageLayout::TwoUp }, continuous),
-                Some(1) => view.set_display(view.layout, !continuous),
+                Some(0) => {
+                    view.view.display = if two { PageLayout::Single } else { PageLayout::TwoUp };
+                    view.view.go_to(view.current());
+                }
+                Some(1) => {
+                    view.view.continuous = !continuous;
+                    view.view.go_to(view.current());
+                }
                 _ => {}
             }
             ui.add_space(m.text);
             chrome::table_header(ui, m, "Rotate View");
             let rows = [Row::new("Rotate Left").accessory(Accessory::None), Row::new("Rotate Right").accessory(Accessory::None)];
             match chrome::table_group(ui, ui.scope_id().with("rotate"), m, &rows) {
-                Some(0) => view.rotate_view(false),
-                Some(1) => view.rotate_view(true),
+                Some(0) => view.view.rotation = (view.view.rotation + 270) % 360,
+                Some(1) => view.view.rotation = (view.view.rotation + 90) % 360,
                 _ => {}
             }
         });
